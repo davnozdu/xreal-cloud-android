@@ -21,24 +21,39 @@ TOKEN = os.environ.get("TOKEN", "")   # if set: path must be /<TOKEN>/live..., r
 def encoder_cmd():
     if os.environ.get("ENCODER_CMD"):
         return shlex.split(os.environ["ENCODER_CMD"])
-    # live tuning without a restart: /data/encoder.args holds extra wf-recorder
-    # arguments (e.g. "-p coder=cavlc -p b=8000000"), read at every new viewer
+    # codec options; /data/encoder.args (read at every new viewer) may override them with
+    # "-p key=value" and add other wf-recorder arguments, e.g. "-p rc_mode=CQP -p qp=22"
+    # CQP by default: low-power VBR on Jasper Lake undershot to <1 Mbit/s and smeared motion
+    opts = {"rc_mode": os.environ.get("RC_MODE", "CQP"), "b": str(BITRATE),
+            "maxrate": str(BITRATE * 3 // 2), "low_power": "1", "g": GOP, "bf": "0",
+            "coder": "cavlc"}   # the glasses' decoder keeps up better than with CABAC
+    if opts["rc_mode"] == "CQP":
+        opts["qp"] = os.environ.get("QP", "22")
     extra = []
     try:
         with open("/data/encoder.args") as f:
-            extra = shlex.split(f.read())
+            args = shlex.split(f.read())
     except OSError:
-        pass
+        args = []
+    i = 0
+    while i < len(args):
+        if args[i] == "-p" and i + 1 < len(args) and "=" in args[i + 1]:
+            k, v = args[i + 1].split("=", 1)
+            opts[k] = v
+            i += 2
+        else:
+            extra.append(args[i])
+            i += 1
+    if opts.get("rc_mode") == "CQP":
+        for k in ("b", "maxrate"):
+            opts.pop(k, None)
     # CFR ("-r") re-emits the last picture in bursts after every still moment; the glasses
     # then have to chew through duplicates. VFR sends only real (damaged) frames.
     rate = [] if ("--vfr" in extra or os.environ.get("VFR", "1") == "1") else ["-r", FPS]
-    extra = [a for a in extra if a != "--vfr"]
-    return ["wf-recorder", "-y", "-o", "HEADLESS-1", *rate,
-            "-c", "h264_vaapi", "-d", DRI,
-            "-p", f"b={BITRATE}", "-p", f"maxrate={BITRATE * 3 // 2}",
-            "-p", "rc_mode=VBR", "-p", "low_power=1", "-p", f"g={GOP}", "-p", "bf=0",
-            "-p", "coder=cavlc",   # the glasses' decoder keeps up better than with CABAC
-            *extra, "-m", "h264", "-f", "/dev/fd/3"]
+    extra = [x for x in extra if x != "--vfr"]
+    params = [x for k, v in opts.items() for x in ("-p", f"{k}={v}")]
+    return ["wf-recorder", "-y", "-o", "HEADLESS-1", *rate, "-c", "h264_vaapi", "-d", DRI,
+            *params, *extra, "-m", "h264", "-f", "/dev/fd/3"]
 
 def log(*a):
     print("[stream]", time.strftime("%H:%M:%S"), *a, flush=True)

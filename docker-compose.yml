@@ -23,7 +23,8 @@ services:
       HEIGHT: "1080"
       FPS: "60"
       DPI: "240"
-      BITRATE_KBPS: "12000"     # 12 Mbit/s; for mobile data try 6000-8000
+      QP: "22"                  # constant quality (lower = better, more data); 20-26
+      # RC_MODE: "VBR"          # with BITRATE_KBPS; Intel low-power VBR undershoots and smears
       RAM_MB: "6144"
       CPUS: "4"
       API_LEVEL: "34"           # Android 14 with Google Play
