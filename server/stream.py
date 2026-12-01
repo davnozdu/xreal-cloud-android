@@ -139,6 +139,9 @@ def udp_input():
     while True:
         data, addr = u.recvfrom(2048)
         text = data.decode(errors="ignore").strip()
+        if text == "ping":                 # players probe for UDP input support
+            u.sendto(b"pong xreal-cloud 1", addr)
+            continue
         if TOKEN:
             if not text.startswith(TOKEN + " "):
                 continue
