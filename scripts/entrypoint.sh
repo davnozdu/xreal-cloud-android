@@ -66,7 +66,8 @@ cp -f "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" "$ANDROID_EMULATOR_HOM
 EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-audio -no-boot-anim -no-snapshot-save -no-metrics \
  -netdelay none -netspeed full -camera-back none -camera-front none -ports 5554,5555 ${EMU_EXTRA:-}"
 echo "#!/bin/bash
-export QT_QPA_PLATFORM=xcb ANDROID_SDK_ROOT=$SDK ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME
+# vblank_mode=0: no GLX vsync wait in the emulator window (it otherwise repaints at ~30 Hz)
+export vblank_mode=${EMU_VBLANK:-0} QT_QPA_PLATFORM=xcb ANDROID_SDK_ROOT=$SDK ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME
 exec $SDK/emulator/emulator $EMU_ARGS > /tmp/emulator.log 2>&1" > /tmp/run-emu.sh
 chmod +x /tmp/run-emu.sh
 log "starting emulator: $EMU_ARGS"
