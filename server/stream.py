@@ -10,13 +10,17 @@ so its stream starts with SPS/PPS + IDR.
 """
 import os, socket, subprocess, threading, time, shlex
 from inject import injector
+from session import session
+import web
 
 PORT = int(os.environ.get("VIDEO_PORT", "27191"))
 FPS = os.environ.get("FPS", "60")
 BITRATE = int(os.environ.get("BITRATE_KBPS", "12000")) * 1000
 GOP = os.environ.get("GOP", str(int(FPS) * 2))
 DRI = os.environ.get("DRI", "/dev/dri/renderD128")
-TOKEN = os.environ.get("TOKEN", "")   # if set: path must be /<TOKEN>/live..., raw TCP is refused
+# PASSWORD (or TOKEN): HTTP paths must start with /<PASSWORD>/, UDP datagrams with
+# "<PASSWORD> " or "/<PASSWORD>/... ", raw TCP is refused
+TOKEN = os.environ.get("PASSWORD") or os.environ.get("TOKEN", "")
 
 def encoder_cmd():
     if os.environ.get("ENCODER_CMD"):
@@ -74,6 +78,13 @@ def stop_current():
 
 def stream_to(conn, addr):
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
+    session.viewer_start("glasses")   # boots / resumes Android first if it sleeps
+    try:
+        _stream_to(conn, addr)
+    finally:
+        session.viewer_end("glasses")
+
+def _stream_to(conn, addr):
     with lock:
         stop_current()
         # wf-recorder prints status text to stdout: the video goes through fd 3 instead,
@@ -131,6 +142,7 @@ def serve(conn, addr):
     if "/input/" in path:
         parts = path.split("/input/", 1)[1].split("/")
         try:
+            session.touch()
             ok = injector.handle(parts)
         except (ValueError, OSError) as e:
             log("input", parts, e); ok = False
@@ -144,31 +156,37 @@ def serve(conn, addr):
     return reply(conn, "404 Not Found")
 
 def udp_input():
-    """Low-latency input: one datagram = one command, same text as the HTTP path
-    after /input/ (e.g. "tap/5000/5000", "key/KEYCODE_BUTTON_A/down").
-    With TOKEN set the datagram must start with "TOKEN ". Several commands may be
-    separated by newlines. No reply (fire and forget)."""
+    """Low-latency input: one datagram = "[prefix ]command", the command as in the HTTP
+    path after /input/ (e.g. "tap/5000/5000", "key/KEYCODE_BUTTON_A/down"). The prefix is
+    the player's stream path (e.g. "/<PASSWORD>/live") or the password itself; with a
+    password set it must carry it. "ping" -> "pong" (capability probe), "wake" starts
+    Android ahead of time. No reply otherwise (fire and forget)."""
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.bind(("0.0.0.0", PORT))
     log("udp input on", PORT)
     while True:
         data, addr = u.recvfrom(2048)
         text = data.decode(errors="ignore").strip()
-        if text == "ping":                 # players probe for UDP input support
-            u.sendto(b"pong xreal-cloud 1", addr)
-            continue
-        if TOKEN:
-            if not text.startswith(TOKEN + " "):
+        for line in text.splitlines():
+            prefix, _, cmd = line.strip().rpartition(" ")
+            if cmd == "ping":              # players probe for UDP input support
+                u.sendto(b"pong xreal-cloud 1", addr)
                 continue
-            text = text[len(TOKEN) + 1:]
-        for cmd in text.splitlines():
+            if TOKEN and not (prefix == TOKEN or prefix.startswith(f"/{TOKEN}/")):
+                continue
+            if cmd == "wake":              # glasses came online: start Android ahead of time
+                threading.Thread(target=session.ensure_running, daemon=True).start()
+                u.sendto(("awake " + session.status()["state"]).encode(), addr)
+                continue
             try:
-                injector.handle(cmd.strip().strip("/").split("/"))
+                session.touch()
+                injector.handle(cmd.strip("/").split("/"))
             except (ValueError, OSError) as e:
                 log("udp input", cmd, e)
 
 def main():
     threading.Thread(target=udp_input, daemon=True).start()
+    threading.Thread(target=web.serve, daemon=True).start()
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", PORT)); srv.listen(16)

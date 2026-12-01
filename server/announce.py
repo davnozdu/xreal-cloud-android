@@ -23,7 +23,7 @@ def lan_ips():
 ips = lan_ips()
 info = ServiceInfo("_xreal-cloud._tcp.local.", f"{NAME}._xreal-cloud._tcp.local.",
                    addresses=[socket.inet_aton(i) for i in ips if i != "0.0.0.0"], port=PORT,
-                   properties={"v": "1", "path": "/live", "input": "udp", "token": "1" if os.environ.get("TOKEN") else "0"})
+                   properties={"v": "1", "path": "/live", "input": "udp", "token": "1" if (os.environ.get("PASSWORD") or os.environ.get("TOKEN")) else "0"})
 zc = Zeroconf(ip_version=IPVersion.V4Only)
 try:
     zc.register_service(info, allow_name_change=True)

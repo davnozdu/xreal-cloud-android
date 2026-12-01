@@ -63,30 +63,25 @@ adb start-server >/dev/null 2>&1 || true
 cp -f "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" "$ANDROID_EMULATOR_HOME/" 2>/dev/null || true
 
 # ---- 4. emulator (inside sway, so it gets Xwayland's DISPLAY) ----
-EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-audio -no-boot-anim -no-snapshot-save -no-metrics \
+EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-audio -no-boot-anim -no-metrics \
  -netdelay none -netspeed full -camera-back none -camera-front none -ports 5554,5555 ${EMU_EXTRA:-}"
 echo "#!/bin/bash
 # vblank_mode=0: no GLX vsync wait in the emulator window (it otherwise repaints at ~30 Hz)
 export vblank_mode=${EMU_VBLANK:-0} QT_QPA_PLATFORM=xcb ANDROID_SDK_ROOT=$SDK ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME
 exec $SDK/emulator/emulator $EMU_ARGS > /tmp/emulator.log 2>&1" > /tmp/run-emu.sh
 chmod +x /tmp/run-emu.sh
-log "starting emulator: $EMU_ARGS"
-swaymsg exec /tmp/run-emu.sh >/dev/null
+log "emulator command ready (started on demand by the session manager): $EMU_ARGS"
 
 # ---- 5. adb for the LAN (scrcpy / Google sign-in) and the servers ----
-socat TCP-LISTEN:27155,fork,reuseaddr TCP:127.0.0.1:5555 &
-python3 /opt/cloud/server/control.py &
+# adb on the LAN gives full control of Android without a password: off unless ADB_LAN=1
+[ "${ADB_LAN:-0}" = 1 ] && socat TCP-LISTEN:27155,fork,reuseaddr TCP:127.0.0.1:5555 &
 [ "${ANNOUNCE:-1}" = 1 ] && python3 /opt/cloud/server/announce.py &
-# keep the emulator window fullscreen and Android awake once booted
+# keep the emulator window fullscreen and its toolbar parked (whenever it runs)
 (
-  until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
-  log "android booted"
-  adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647 || true
-  adb -s emulator-5554 shell svc power stayon true || true
   while true; do
     swaymsg '[title="^Android Emulator"] fullscreen enable' >/dev/null 2>&1
     swaymsg '[title="^Emulator$" floating] move absolute position 4000 4000' >/dev/null 2>&1
-    sleep 5
+    sleep 3
   done
 ) &
 log "video on :27191, control on :27180, adb on :27155"

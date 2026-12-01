@@ -42,7 +42,7 @@ scrcpy -s NAS_IP:27155        # откроется экран Android, войд�
 | 27191/udp | ввод с минимальной задержкой: одна датаграмма = одна команда (можно несколько через `\n`) |
 | 27190/udp | маяк `XREAL-CLOUD 1 <name> <port>` (broadcast каждые 2 с) |
 | mDNS | `_xreal-cloud._tcp`, TXT: `path=/live input=udp token=0/1` |
-| 27180/tcp | `/status`, `/screenshot`, `/start?pkg=...`, `/tap`, `/key`, `/text` (через adb, медленнее) |
+| 27180/tcp | **веб-просмотр** `http://NAS:27180/`: экран Android в браузере, мышь, колесо и клавиатура (свой поток, по умолчанию 720p); `/status`, `/screenshot`, `/start?pkg=...`, `/input/<cmd>` |
 | 27155/tcp | adb эмулятора (scrcpy, установка APK) |
 
 Команды ввода (координаты 0..10000 по всей картинке):
@@ -59,9 +59,23 @@ text/<urlencoded>       ввод текста
 Если задан `TOKEN`: HTTP-пути начинаются с `/<TOKEN>/live`, UDP-датаграмма начинается с `<TOKEN> `,
 а голый TCP отключён. Задавайте токен, если порты открыты в интернет.
 
+## Android по требованию
+
+Android работает только когда им пользуются:
+
+| Состояние | Когда | Что тратит |
+|---|---|---|
+| работает | есть зритель (очки или браузер) или ввод | CPU, GPU, ~6 ГБ RAM |
+| пауза | `IDLE_PAUSE_MIN` (10) минут без зрителей | только RAM, просыпается мгновенно |
+| выключен | `IDLE_STOP_MIN` (60) минут без зрителей | ничего; при выходе сохраняется снимок |
+
+Очки, браузер или ввод будят Android. Из снимка он поднимается примерно за 10–20 с, с холодной загрузки около 60 с.
+UDP-датаграмма `wake` на порт 27191 поднимает Android заранее, например когда очки появились в сети.
+С `BOOT_ON_START=1` Android стартует вместе с контейнером.
+
 ## Переменные
 
-`WIDTH HEIGHT FPS DPI BITRATE_KBPS GOP RAM_MB CPUS API_LEVEL DATA_SIZE TOKEN SERVER_NAME ANNOUNCE EMU_GPU EMU_EXTRA ENCODER_CMD`.
+`IDLE_PAUSE_MIN IDLE_STOP_MIN BOOT_ON_START WEB_HEIGHT WEB_QP QP RC_MODE WIDTH HEIGHT FPS DPI BITRATE_KBPS GOP RAM_MB CPUS API_LEVEL DATA_SIZE TOKEN SERVER_NAME ANNOUNCE EMU_GPU EMU_EXTRA ENCODER_CMD`.
 Если нужно начисто сбросить Android, запустите один раз с `EMU_EXTRA=-wipe-data`.
 
 ## Измерено (TS-464, N5095)

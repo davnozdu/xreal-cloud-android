@@ -23,6 +23,10 @@ services:
       HEIGHT: "1080"
       FPS: "60"
       DPI: "240"
+      IDLE_PAUSE_MIN: "10"      # pause Android after 10 min without viewers (RAM kept, instant resume)
+      IDLE_STOP_MIN: "60"       # stop it after 60 min (snapshot saved, ~10-20 s to come back)
+      BOOT_ON_START: "0"        # 1 = start Android with the container
+      WEB_HEIGHT: "720"         # browser viewer at http://NAS:27180/
       QP: "22"                  # constant quality (lower = better, more data); 20-26
       # RC_MODE: "VBR"          # with BITRATE_KBPS; Intel low-power VBR undershoots and smears
       RAM_MB: "6144"

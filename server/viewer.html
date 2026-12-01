@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XREAL Cloud Android</title>
+<style>
+  html,body{margin:0;height:100%;background:#111;color:#ddd;font:14px system-ui,sans-serif;overflow:hidden}
+  #bar{position:fixed;top:0;left:0;right:0;height:36px;display:flex;gap:8px;align-items:center;padding:0 10px;background:#1b1b1b;z-index:2}
+  #bar button{background:#2a2a2a;color:#ddd;border:1px solid #3a3a3a;border-radius:6px;padding:4px 10px;cursor:pointer}
+  #bar button:hover{background:#333}
+  #state{margin-left:auto;opacity:.75}
+  #wrap{position:absolute;top:36px;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center}
+  video{max-width:100%;max-height:100%;aspect-ratio:16/9;background:#000;outline:none;cursor:default}
+  #msg{position:absolute;inset:36px 0 0 0;display:flex;align-items:center;justify-content:center;font-size:18px;pointer-events:none}
+</style></head><body>
+<div id="bar">
+  <button data-k="back" title="Назад (Esc)">◀</button>
+  <button data-k="home" title="Домой">●</button>
+  <button data-k="recents" title="Недавние">■</button>
+  <span id="state">подключение…</span>
+</div>
+<div id="wrap"><video id="v" muted autoplay playsinline tabindex="0"></video></div>
+<div id="msg">Запускаю Android…</div>
+<script>
+const v = document.getElementById('v'), msg = document.getElementById('msg'), st = document.getElementById('state');
+const qs = location.search;
+let ws, ms, sb, queue = [], codec = null;
+
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + qs);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => st.textContent = 'ожидание Android…';
+  ws.onclose = () => { st.textContent = 'отключено, переподключение…'; setTimeout(connect, 2000); };
+  ws.onmessage = e => {
+    if (typeof e.data === 'string') {
+      const m = JSON.parse(e.data);
+      if (m.codec) setup(m.codec);
+      return;
+    }
+    queue.push(new Uint8Array(e.data)); drain();
+  };
+}
+function setup(c) {
+  codec = c; ms = new MediaSource(); queue = [];
+  v.src = URL.createObjectURL(ms);
+  ms.addEventListener('sourceopen', () => {
+    sb = ms.addSourceBuffer('video/mp4; codecs="' + codec + '"');
+    sb.mode = 'segments';
+    sb.addEventListener('updateend', drain);
+    drain();
+  });
+}
+function drain() {
+  if (!sb || sb.updating || !queue.length) return;
+  let n = 0; for (const q of queue) n += q.length;
+  const all = new Uint8Array(n); let o = 0;
+  for (const q of queue) { all.set(q, o); o += q.length; }
+  queue = [];
+  try { sb.appendBuffer(all); } catch (e) { console.warn(e); }
+}
+// stay live: jump to the newest frame when we fall behind
+setInterval(() => {
+  if (!sb || !v.buffered.length) return;
+  const end = v.buffered.end(v.buffered.length - 1);
+  if (end - v.currentTime > 0.35) v.currentTime = end - 0.05;
+  if (v.paused) v.play().catch(() => {});
+  msg.style.display = 'none';
+  st.textContent = 'задержка ' + Math.max(0, Math.round((end - v.currentTime) * 1000)) + ' мс';
+  try { if (sb && !sb.updating && v.currentTime > 30) sb.remove(0, v.currentTime - 20); } catch (e) {}
+}, 250);
+
+function send(cmd) { if (ws && ws.readyState === 1) ws.send(JSON.stringify({cmd})); }
+function pos(e) {
+  const r = v.getBoundingClientRect();
+  const vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+  const s = Math.min(r.width / vw, r.height / vh), w = vw * s, h = vh * s;
+  const x = (e.clientX - r.left - (r.width - w) / 2) / w, y = (e.clientY - r.top - (r.height - h) / 2) / h;
+  return [Math.round(Math.min(1, Math.max(0, x)) * 10000), Math.round(Math.min(1, Math.max(0, y)) * 10000)];
+}
+let down = false, lastMove = 0;
+v.addEventListener('pointerdown', e => { v.focus(); down = true; v.setPointerCapture(e.pointerId); send('touch/down/' + pos(e).join('/')); e.preventDefault(); });
+v.addEventListener('pointermove', e => { if (!down) return; const t = performance.now(); if (t - lastMove < 12) return; lastMove = t; send('touch/move/' + pos(e).join('/')); });
+v.addEventListener('pointerup', e => { if (!down) return; down = false; send('touch/up/' + pos(e).join('/')); });
+v.addEventListener('wheel', e => { e.preventDefault(); send('scroll/' + pos(e).join('/') + '/' + (e.deltaY < 0 ? 1 : -1)); }, {passive: false});
+v.addEventListener('contextmenu', e => { e.preventDefault(); send('back'); });
+const KEYS = {Backspace: 67, Enter: 66, Tab: 61, Escape: 4, ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22, Delete: 112, Home: 3, PageUp: 92, PageDown: 93};
+v.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey) return;
+  if (KEYS[e.key] !== undefined) { send('key/' + KEYS[e.key]); e.preventDefault(); return; }
+  if (e.key.length === 1) { send('text/' + encodeURIComponent(e.key)); e.preventDefault(); }
+});
+v.addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (t) send('text/' + encodeURIComponent(t)); });
+document.querySelectorAll('#bar button').forEach(b => b.onclick = () => { send(b.dataset.k); v.focus(); });
+connect();
+</script></body></html>
