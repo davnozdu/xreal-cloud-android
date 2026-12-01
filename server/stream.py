@@ -112,6 +112,38 @@ def _stream_to(conn, addr):
             if current["sock"] is conn:
                 stop_current()
 
+AUDIO_KBPS = os.environ.get("AUDIO_KBPS", "160")
+
+def audio_to(conn, addr):
+    """Android's sound (PulseAudio null sink monitor) as AAC/ADTS, 48 kHz stereo."""
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: audio/aac\r\nCache-Control: no-store\r\n"
+                 b"Connection: close\r\n\r\n")
+    session.viewer_start("audio")
+    proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+                             "-f", "pulse", "-fragment_size", "1920", "-i", "android.monitor",
+                             "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k",
+                             "-f", "adts", "-flush_packets", "1", "pipe:1"],
+                            stdout=subprocess.PIPE, stderr=open("/tmp/audio-encoder.log", "ab"),
+                            bufsize=0, env=dict(os.environ, PULSE_SERVER="unix:/tmp/pulse/native"))
+    log("audio listener", addr, "pid", proc.pid)
+    try:
+        while True:
+            buf = proc.stdout.read(4096)
+            if not buf:
+                break
+            conn.sendall(buf)
+    except OSError:
+        pass
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try: proc.wait(3)
+            except subprocess.TimeoutExpired: proc.kill()
+        try: conn.close()
+        except OSError: pass
+        session.viewer_end("audio")
+        log("audio listener gone", addr)
+
 def reply(conn, status, body=b"", ctype="text/plain"):
     conn.sendall(f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
                  "Connection: close\r\n\r\n".encode() + body)
@@ -147,6 +179,10 @@ def serve(conn, addr):
         except (ValueError, OSError) as e:
             log("input", parts, e); ok = False
         return reply(conn, "204 No Content" if ok else "400 Bad Request")
+    if path.rstrip("/").endswith("/audio"):
+        if line[0] == "HEAD":
+            return reply(conn, "200 OK", b"", "audio/aac")
+        return audio_to(conn, addr)
     if True:   # any other path is the video (the launcher asks for /media/<session>)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: video/h264\r\nCache-Control: no-store\r\n"
                      b"Connection: close\r\n\r\n")

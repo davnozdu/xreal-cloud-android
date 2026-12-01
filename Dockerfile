@@ -30,6 +30,7 @@ RUN sed -i 's/^Components: main$/Components: main contrib non-free non-free-firm
       libgl1-mesa-dri libegl1 libgles2 libgl1 mesa-vulkan-drivers mesa-utils \
       mesa-va-drivers intel-media-va-driver-non-free vainfo libva-drm2 \
       openjdk-21-jre-headless unzip curl ca-certificates python3 python3-zeroconf socat procps iproute2 \
+      pulseaudio pulseaudio-utils \
       libpulse0 libnss3 libxcomposite1 libxcursor1 libxi6 libxtst6 libxkbfile1 libxdamage1 \
       libxrandr2 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
       libxcb-render-util0 libxcb-xinerama0 libxcb-xkb1 libxcb-randr0 libxcb-shape0 \

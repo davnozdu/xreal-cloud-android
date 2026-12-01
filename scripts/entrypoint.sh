@@ -44,7 +44,7 @@ setcfg hw.lcd.width "$W"; setcfg hw.lcd.height "$H"; setcfg hw.lcd.density "$DPI
 setcfg hw.initialOrientation landscape; setcfg hw.ramSize "$RAM"; setcfg hw.cpu.ncore "$CPUS"
 setcfg hw.gpu.enabled yes; setcfg hw.gpu.mode host; setcfg hw.keyboard yes
 setcfg showDeviceFrame no; setcfg skin.dynamic yes; setcfg skin.name "${W}x${H}"; setcfg skin.path "_no_skin"
-setcfg disk.dataPartition.size "${DATA_SIZE:-16G}"; setcfg hw.audioOutput no; setcfg hw.audioInput no
+setcfg disk.dataPartition.size "${DATA_SIZE:-16G}"; setcfg hw.audioOutput yes; setcfg hw.audioInput no
 setcfg hw.camera.back none; setcfg hw.camera.front none; setcfg fastboot.forceColdBoot no
 
 # ---- 3. headless sway on the iGPU ----
@@ -58,15 +58,25 @@ for i in $(seq 50); do ls $XDG_RUNTIME_DIR/wayland-* >/dev/null 2>&1 && break; s
 export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
 export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.* | head -1)
 
+# ---- audio: PulseAudio with a null sink; the emulator plays into it, /audio streams its monitor ----
+export PULSE_RUNTIME_PATH=/tmp/pulse PULSE_SERVER=unix:/tmp/pulse/native
+mkdir -p /tmp/pulse
+pulseaudio --daemonize=yes --exit-idle-time=-1 --disallow-exit --system=false --use-pid-file=no \
+  -n --load="module-native-protocol-unix socket=/tmp/pulse/native auth-anonymous=1" \
+  --load="module-null-sink sink_name=android rate=48000 channels=2 sink_properties=device.description=android" \
+  --load="module-always-sink" > /tmp/pulse.log 2>&1 || log "pulseaudio failed (no audio)"
+pactl set-default-sink android > /dev/null 2>&1 || true
+
 # adb key lives in $HOME/.android (persisted) and must exist before the emulator boots
 adb start-server >/dev/null 2>&1 || true
 cp -f "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" "$ANDROID_EMULATOR_HOME/" 2>/dev/null || true
 
 # ---- 4. emulator (inside sway, so it gets Xwayland's DISPLAY) ----
-EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-audio -no-boot-anim -no-metrics \
+EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-boot-anim -no-metrics \
  -netdelay none -netspeed full -camera-back none -camera-front none -ports 5554,5555 ${EMU_EXTRA:-}"
 echo "#!/bin/bash
 # vblank_mode=0: no GLX vsync wait in the emulator window (it otherwise repaints at ~30 Hz)
+export QEMU_AUDIO_DRV=pa PULSE_SERVER=unix:/tmp/pulse/native
 export vblank_mode=${EMU_VBLANK:-0} QT_QPA_PLATFORM=xcb ANDROID_SDK_ROOT=$SDK ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME
 exec $SDK/emulator/emulator $EMU_ARGS > /tmp/emulator.log 2>&1" > /tmp/run-emu.sh
 chmod +x /tmp/run-emu.sh
