@@ -1,37 +1,42 @@
-# XREAL Cloud Android: QNAP Container Station -> "Create" -> "Application" -> paste this file.
-# First start downloads the Android SDK + Google Play image (~4 GB) into ./data, then boots
-# Android in about a minute. Later starts boot in ~50 s.
+# XREAL Cloud Android - QNAP Container Station: Applications -> Create -> paste this file.
+# The image is public: ghcr.io/davnozdu/xreal-cloud-android:latest (built from main).
+# Everything Android keeps (installed apps, Google account, settings, quick-boot snapshot,
+# SDK, glasses portal) lives in the /data folder below and survives image updates.
 services:
   xreal-cloud:
     image: ghcr.io/davnozdu/xreal-cloud-android:latest
     container_name: xreal-cloud
     restart: unless-stopped
-    # host network: mDNS/broadcast discovery and UDP input need it; ports used:
-    #   27191 tcp  video (HTTP /live or raw TCP) + AirMouse /live/input/...
-    #   27191 udp  low-latency input (tap/X/Y, scroll/X/Y/D, back, key/...)
-    #   27190 udp  discovery beacon (broadcast)
-    #   27180 tcp  control API (/status, /screenshot, /start?pkg=...)
-    #   27155 tcp  adb -> scrcpy from a PC for Google sign-in
+    # host network: discovery (mDNS/broadcast) and UDP input need it. Ports:
+    #   27191 tcp  video for the glasses (/<PASSWORD>/live), sound (/<PASSWORD>/audio)
+    #   27191 udp  AirMouse / remote input
+    #   27190 udp  discovery beacon
+    #   27180 tcp  browser: http://NAS:27180/  (Android screen + admin panel)
     network_mode: host
     devices:
-      - /dev/kvm            # Android runs in a KVM VM (no binder needed on the NAS)
-      - /dev/dri            # Intel iGPU: GPU rendering + Quick Sync H.264
+      - /dev/kvm            # Android runs in a KVM virtual machine
+      - /dev/dri            # Intel iGPU: rendering + Quick Sync H.264
     shm_size: 2g
     environment:
-      SERVER_NAME: NAS          # name shown in discovery
+      PASSWORD: "change-me"     # browser login, glasses (CLOUD_PASSWORD in source.conf)
+      SERVER_NAME: NAS
+      # Android only while someone uses it
+      BOOT_ON_START: "0"        # 1 = start Android together with the container
+      IDLE_PAUSE_MIN: "10"      # pause after 10 min without viewers (instant resume)
+      IDLE_STOP_MIN: "60"       # stop after 60 min (snapshot saved, ~7 s to come back)
+      # picture
       WIDTH: "1920"
       HEIGHT: "1080"
       FPS: "60"
       DPI: "240"
-      IDLE_PAUSE_MIN: "10"      # pause Android after 10 min without viewers (RAM kept, instant resume)
-      IDLE_STOP_MIN: "60"       # stop it after 60 min (snapshot saved, ~10-20 s to come back)
-      BOOT_ON_START: "0"        # 1 = start Android with the container
-      WEB_HEIGHT: "720"         # browser viewer at http://NAS:27180/
-      QP: "22"                  # constant quality (lower = better, more data); 20-26
-      # RC_MODE: "VBR"          # with BITRATE_KBPS; Intel low-power VBR undershoots and smears
+      QP: "22"                  # constant quality, lower = better (18-26)
+      WEB_HEIGHT: "720"         # browser stream size
+      # sound: pcm for the home network (best quality), aac for slow links
+      AUDIO_FORMAT: "pcm"
+      # Android VM
       RAM_MB: "6144"
       CPUS: "4"
       API_LEVEL: "34"           # Android 14 with Google Play
-      # TOKEN: "change-me"      # recommended when the ports are reachable from the internet
+      # ADB_LAN: "1"            # adb on port 27155 (full control without a password!)
     volumes:
       - /share/CACHEDEV3_DATA/xreal-cloud/data:/data
