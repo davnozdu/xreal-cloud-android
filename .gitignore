@@ -1,0 +1,4 @@
+data/
+*.h264
+*.png
+__pycache__/

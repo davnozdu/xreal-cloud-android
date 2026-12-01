@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Video + AirMouse endpoint for the XREAL live player, one port (27191).
+
+  GET /live                    -> 200, raw H.264 (Annex B) until the viewer leaves
+  GET /live/input/<cmd>        -> 204 after injecting (tap/X/Y, scroll/X/Y/D, back, key/..)
+  raw TCP (no request within 0.5 s) -> raw H.264, for tcp://host:27191
+
+One viewer at a time: a new one takes over. Every viewer gets a fresh encoder,
+so its stream starts with SPS/PPS + IDR.
+"""
+import os, socket, subprocess, threading, time, shlex
+from inject import injector
+
+PORT = int(os.environ.get("VIDEO_PORT", "27191"))
+FPS = os.environ.get("FPS", "60")
+BITRATE = int(os.environ.get("BITRATE_KBPS", "12000")) * 1000
+GOP = os.environ.get("GOP", str(int(FPS) * 2))
+DRI = os.environ.get("DRI", "/dev/dri/renderD128")
+TOKEN = os.environ.get("TOKEN", "")   # if set: path must be /<TOKEN>/live..., raw TCP is refused
+
+def encoder_cmd():
+    if os.environ.get("ENCODER_CMD"):
+        return shlex.split(os.environ["ENCODER_CMD"])
+    return ["wf-recorder", "-y", "-o", "HEADLESS-1", "-r", FPS,
+            "-c", "h264_vaapi", "-d", DRI,
+            "-p", f"b={BITRATE}", "-p", f"maxrate={BITRATE * 3 // 2}",
+            "-p", "rc_mode=VBR", "-p", "low_power=1", "-p", f"g={GOP}", "-p", "bf=0",
+            "-m", "h264", "-f", "/dev/stdout"]
+
+def log(*a):
+    print("[stream]", time.strftime("%H:%M:%S"), *a, flush=True)
+
+lock = threading.Lock()
+current = {"proc": None, "sock": None}
+
+def stop_current():
+    p, s = current["proc"], current["sock"]
+    current["proc"] = current["sock"] = None
+    if p and p.poll() is None:
+        p.terminate()
+        try: p.wait(3)
+        except subprocess.TimeoutExpired: p.kill()
+    if s:
+        try: s.shutdown(socket.SHUT_RDWR); s.close()
+        except OSError: pass
+
+def stream_to(conn, addr):
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
+    with lock:
+        stop_current()
+        proc = subprocess.Popen(encoder_cmd(), stdout=subprocess.PIPE,
+                                stderr=open("/tmp/encoder.log", "ab"), bufsize=0)
+        current["proc"], current["sock"] = proc, conn
+    log("viewer", addr, "encoder pid", proc.pid)
+    sent, t0, last = 0, time.time(), time.time()
+    try:
+        while True:
+            buf = proc.stdout.read(65536)
+            if not buf:
+                log("encoder ended rc", proc.poll()); break
+            conn.sendall(buf)
+            sent += len(buf)
+            if time.time() - last >= 10:
+                log(f"{addr[0]} {sent * 8 / (time.time() - t0) / 1e6:.1f} Mbit/s avg")
+                last = time.time()
+    except OSError as e:
+        log("viewer gone", addr, e)
+    finally:
+        with lock:
+            if current["sock"] is conn:
+                stop_current()
+
+def reply(conn, status, body=b"", ctype="text/plain"):
+    conn.sendall(f"HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\n"
+                 "Connection: close\r\n\r\n".encode() + body)
+    conn.close()
+
+def serve(conn, addr):
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    conn.settimeout(0.5)
+    try:
+        head = conn.recv(4096)
+    except socket.timeout:
+        head = b""
+    except OSError:
+        conn.close(); return
+    conn.settimeout(None)
+    if not head:                                   # raw TCP viewer
+        if TOKEN:
+            conn.close(); return
+        return stream_to(conn, addr)
+    line = head.split(b"\r\n", 1)[0].decode(errors="ignore").split()
+    if len(line) < 2 or line[0] not in ("GET", "HEAD"):
+        return reply(conn, "400 Bad Request")
+    path = line[1].split("?", 1)[0]
+    if TOKEN:
+        if not path.startswith(f"/{TOKEN}/"):
+            return reply(conn, "403 Forbidden")
+        path = path[len(TOKEN) + 1:]
+    if "/input/" in path:
+        parts = path.split("/input/", 1)[1].split("/")
+        try:
+            ok = injector.handle(parts)
+        except (ValueError, OSError) as e:
+            log("input", parts, e); ok = False
+        return reply(conn, "204 No Content" if ok else "400 Bad Request")
+    if path.rstrip("/") in ("", "/live", "/stream"):
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: video/h264\r\nCache-Control: no-store\r\n"
+                     b"Connection: close\r\n\r\n")
+        if line[0] == "HEAD":
+            conn.close(); return
+        return stream_to(conn, addr)
+    return reply(conn, "404 Not Found")
+
+def udp_input():
+    """Low-latency input: one datagram = one command, same text as the HTTP path
+    after /input/ (e.g. "tap/5000/5000", "key/KEYCODE_BUTTON_A/down").
+    With TOKEN set the datagram must start with "TOKEN ". Several commands may be
+    separated by newlines. No reply (fire and forget)."""
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.bind(("0.0.0.0", PORT))
+    log("udp input on", PORT)
+    while True:
+        data, addr = u.recvfrom(2048)
+        text = data.decode(errors="ignore").strip()
+        if TOKEN:
+            if not text.startswith(TOKEN + " "):
+                continue
+            text = text[len(TOKEN) + 1:]
+        for cmd in text.splitlines():
+            try:
+                injector.handle(cmd.strip().strip("/").split("/"))
+            except (ValueError, OSError) as e:
+                log("udp input", cmd, e)
+
+def main():
+    threading.Thread(target=udp_input, daemon=True).start()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", PORT)); srv.listen(16)
+    log("listening on", PORT, "cmd:", " ".join(encoder_cmd()))
+    while True:
+        conn, addr = srv.accept()
+        threading.Thread(target=serve, args=(conn, addr), daemon=True).start()
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,93 @@
+#!/bin/bash
+# Boot order: SDK (first run) -> AVD -> sway headless -> emulator -> servers.
+set -euo pipefail
+
+W=${WIDTH:-1920}; H=${HEIGHT:-1080}; FPS=${FPS:-60}; DPI=${DPI:-240}
+API=${API_LEVEL:-34}; RAM=${RAM_MB:-6144}; CPUS=${CPUS:-4}
+IMG="system-images;android-${API};google_apis_playstore;x86_64"
+SDK=$ANDROID_SDK_ROOT
+CMDLINE_URL=${CMDLINE_URL:-https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip}
+log(){ echo "[cloud] $(date +%T) $*"; }
+
+mkdir -p "$SDK" "$ANDROID_AVD_HOME" "$ANDROID_EMULATOR_HOME" "$HOME"
+
+# ---- 1. SDK, emulator, Google Play image (first start only) ----
+if [ ! -x "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+  log "downloading Android command-line tools"
+  for i in 1 2 3 4 5; do
+    curl -fsSL --speed-limit 20000 --speed-time 30 -C - "$CMDLINE_URL" -o /tmp/clt.zip && break
+    log "download stalled, retry $i"; sleep 3
+  done
+  rm -rf "$SDK/cmdline-tools"; mkdir -p "$SDK/cmdline-tools"
+  unzip -q /tmp/clt.zip -d "$SDK/cmdline-tools"; mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+  rm /tmp/clt.zip
+fi
+SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+if [ ! -d "$SDK/system-images/android-${API}/google_apis_playstore/x86_64" ] || [ ! -x "$SDK/emulator/emulator" ]; then
+  log "accepting SDK licences and installing emulator + $IMG (several GB, first start only)"
+  yes | "$SDKM" --licenses >/dev/null || true
+  for i in 1 2 3; do "$SDKM" --install "platform-tools" "emulator" "$IMG" && break; log "sdkmanager failed, retry $i"; done
+fi
+export PATH="$SDK/platform-tools:$SDK/emulator:$PATH"
+
+# ---- 2. AVD ----
+AVD=cloud
+CFG="$ANDROID_AVD_HOME/$AVD.avd/config.ini"
+if [ ! -f "$CFG" ]; then
+  log "creating AVD $AVD"
+  echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n "$AVD" -k "$IMG" -d pixel_tablet
+fi
+# a container that was killed leaves emulator locks behind ("multiple emulators")
+find "$ANDROID_AVD_HOME/$AVD.avd" -maxdepth 2 -name '*.lock' -exec rm -rf {} + 2>/dev/null || true
+setcfg(){ grep -q "^$1=" "$CFG" && sed -i "s|^$1=.*|$1=$2|" "$CFG" || echo "$1=$2" >> "$CFG"; }
+setcfg hw.lcd.width "$W"; setcfg hw.lcd.height "$H"; setcfg hw.lcd.density "$DPI"
+setcfg hw.initialOrientation landscape; setcfg hw.ramSize "$RAM"; setcfg hw.cpu.ncore "$CPUS"
+setcfg hw.gpu.enabled yes; setcfg hw.gpu.mode host; setcfg hw.keyboard yes
+setcfg showDeviceFrame no; setcfg skin.dynamic yes; setcfg skin.name "${W}x${H}"; setcfg skin.path "_no_skin"
+setcfg disk.dataPartition.size "${DATA_SIZE:-16G}"; setcfg hw.audioOutput no; setcfg hw.audioInput no
+setcfg hw.camera.back none; setcfg hw.camera.front none; setcfg fastboot.forceColdBoot no
+
+# ---- 3. headless sway on the iGPU ----
+export XDG_RUNTIME_DIR=/tmp/xdg; mkdir -p -m 700 $XDG_RUNTIME_DIR
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=${WLR_RENDERER:-gles2} WLR_RENDER_DRM_DEVICE=${DRI:-/dev/dri/renderD128}
+sed -e "s/@W@/$W/; s/@H@/$H/; s/@FPS@/$FPS/" /opt/cloud/sway.conf > /tmp/sway.conf
+log "starting sway ${W}x${H}@${FPS} on $WLR_RENDER_DRM_DEVICE"
+sway -c /tmp/sway.conf > /tmp/sway.log 2>&1 &
+for i in $(seq 50); do ls $XDG_RUNTIME_DIR/wayland-* >/dev/null 2>&1 && break; sleep 0.2; done
+export WAYLAND_DISPLAY=$(basename $(ls $XDG_RUNTIME_DIR/wayland-? | head -1))
+export SWAYSOCK=$(ls $XDG_RUNTIME_DIR/sway-ipc.* | head -1)
+
+# adb key lives in $HOME/.android (persisted) and must exist before the emulator boots
+adb start-server >/dev/null 2>&1 || true
+cp -f "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" "$ANDROID_EMULATOR_HOME/" 2>/dev/null || true
+
+# ---- 4. emulator (inside sway, so it gets Xwayland's DISPLAY) ----
+EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-audio -no-boot-anim -no-snapshot-save -no-metrics \
+ -netdelay none -netspeed full -camera-back none -camera-front none -ports 5554,5555 ${EMU_EXTRA:-}"
+echo "#!/bin/bash
+export QT_QPA_PLATFORM=xcb ANDROID_SDK_ROOT=$SDK ANDROID_AVD_HOME=$ANDROID_AVD_HOME ANDROID_EMULATOR_HOME=$ANDROID_EMULATOR_HOME
+exec $SDK/emulator/emulator $EMU_ARGS > /tmp/emulator.log 2>&1" > /tmp/run-emu.sh
+chmod +x /tmp/run-emu.sh
+log "starting emulator: $EMU_ARGS"
+swaymsg exec /tmp/run-emu.sh >/dev/null
+
+# ---- 5. adb for the LAN (scrcpy / Google sign-in) and the servers ----
+socat TCP-LISTEN:27155,fork,reuseaddr TCP:127.0.0.1:5555 &
+python3 /opt/cloud/server/control.py &
+[ "${ANNOUNCE:-1}" = 1 ] && python3 /opt/cloud/server/announce.py &
+# keep the emulator window fullscreen and Android awake once booted
+(
+  until [ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do sleep 2; done
+  log "android booted"
+  adb -s emulator-5554 shell settings put system screen_off_timeout 2147483647 || true
+  adb -s emulator-5554 shell svc power stayon true || true
+  while true; do
+    swaymsg '[title="^Android Emulator"] fullscreen enable' >/dev/null 2>&1
+    swaymsg '[title="^Emulator$" floating] move absolute position 4000 4000' >/dev/null 2>&1
+    sleep 5
+  done
+) &
+log "video on :27191, control on :27180, adb on :27155"
+cd /opt/cloud/server
+exec python3 stream.py
