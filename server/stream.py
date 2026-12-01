@@ -21,11 +21,24 @@ TOKEN = os.environ.get("TOKEN", "")   # if set: path must be /<TOKEN>/live..., r
 def encoder_cmd():
     if os.environ.get("ENCODER_CMD"):
         return shlex.split(os.environ["ENCODER_CMD"])
-    return ["wf-recorder", "-y", "-o", "HEADLESS-1", "-r", FPS,
+    # live tuning without a restart: /data/encoder.args holds extra wf-recorder
+    # arguments (e.g. "-p coder=cavlc -p b=8000000"), read at every new viewer
+    extra = []
+    try:
+        with open("/data/encoder.args") as f:
+            extra = shlex.split(f.read())
+    except OSError:
+        pass
+    # CFR ("-r") re-emits the last picture in bursts after every still moment; the glasses
+    # then have to chew through duplicates. VFR sends only real (damaged) frames.
+    rate = [] if ("--vfr" in extra or os.environ.get("VFR", "1") == "1") else ["-r", FPS]
+    extra = [a for a in extra if a != "--vfr"]
+    return ["wf-recorder", "-y", "-o", "HEADLESS-1", *rate,
             "-c", "h264_vaapi", "-d", DRI,
             "-p", f"b={BITRATE}", "-p", f"maxrate={BITRATE * 3 // 2}",
             "-p", "rc_mode=VBR", "-p", "low_power=1", "-p", f"g={GOP}", "-p", "bf=0",
-            "-m", "h264", "-f", "/dev/stdout"]
+            "-p", "coder=cavlc",   # the glasses' decoder keeps up better than with CABAC
+            *extra, "-m", "h264", "-f", "/dev/fd/3"]
 
 def log(*a):
     print("[stream]", time.strftime("%H:%M:%S"), *a, flush=True)
@@ -48,8 +61,11 @@ def stream_to(conn, addr):
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
     with lock:
         stop_current()
-        proc = subprocess.Popen(encoder_cmd(), stdout=subprocess.PIPE,
-                                stderr=open("/tmp/encoder.log", "ab"), bufsize=0)
+        # wf-recorder prints status text to stdout: the video goes through fd 3 instead,
+        # stdout/stderr to the log (one stray line corrupts the first IDR for the glasses)
+        logf = open("/tmp/encoder.log", "ab")
+        proc = subprocess.Popen(["sh", "-c", 'exec "$@" 3>&1 1>&2', "sh", *encoder_cmd()],
+                                stdout=subprocess.PIPE, stderr=logf, bufsize=0)
         current["proc"], current["sock"] = proc, conn
     log("viewer", addr, "encoder pid", proc.pid)
     sent, t0, last = 0, time.time(), time.time()
@@ -104,7 +120,7 @@ def serve(conn, addr):
         except (ValueError, OSError) as e:
             log("input", parts, e); ok = False
         return reply(conn, "204 No Content" if ok else "400 Bad Request")
-    if path.rstrip("/") in ("", "/live", "/stream"):
+    if True:   # any other path is the video (the launcher asks for /media/<session>)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: video/h264\r\nCache-Control: no-store\r\n"
                      b"Connection: close\r\n\r\n")
         if line[0] == "HEAD":
