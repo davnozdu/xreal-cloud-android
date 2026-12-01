@@ -10,15 +10,21 @@
   #state{margin-left:auto;opacity:.75}
   #wrap{position:absolute;top:36px;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center}
   video{max-width:100%;max-height:100%;aspect-ratio:16/9;background:#000;outline:none;cursor:default}
+  #apps{position:fixed;top:36px;right:0;width:360px;bottom:0;overflow:auto;background:#181818;border-left:1px solid #333;z-index:3;display:none;padding:10px;box-sizing:border-box}
+  #apps label{display:flex;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px solid #262626;cursor:pointer}
+  #apps img{width:64px;height:36px;object-fit:cover;border-radius:4px;background:#222}
+  #apps small{opacity:.55;display:block;font-size:11px}
   #msg{position:absolute;inset:36px 0 0 0;display:flex;align-items:center;justify-content:center;font-size:18px;pointer-events:none}
 </style></head><body>
 <div id="bar">
   <button data-k="back" title="Назад (Esc)">◀</button>
   <button data-k="home" title="Домой">●</button>
   <button data-k="recents" title="Недавние">■</button>
+  <button id="appsBtn" title="Избранные приложения для портала очков">Панель администрирования</button>
   <span id="state">подключение…</span>
 </div>
 <div id="wrap"><video id="v" muted autoplay playsinline tabindex="0"></video></div>
+<div id="apps"><b>Избранное для портала очков</b><p style="opacity:.7;margin:6px 0 10px">Отмеченные приложения появятся карточками в портале очков; клик по карточке в очках откроет приложение. Известные видеоприложения отмечаются сами. Новые приложения ставьте из Play Store на экране слева, они появятся здесь.</p><div id="appsList">загрузка…</div></div>
 <div id="msg">Запускаю Android…</div>
 <script>
 const v = document.getElementById('v'), msg = document.getElementById('msg'), st = document.getElementById('state');
@@ -90,5 +96,24 @@ v.addEventListener('keydown', e => {
 });
 v.addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (t) send('text/' + encodeURIComponent(t)); });
 document.querySelectorAll('#bar button').forEach(b => b.onclick = () => { send(b.dataset.k); v.focus(); });
+const appsBox = document.getElementById('apps'), appsList = document.getElementById('appsList');
+function renderApps(list) {
+  appsList.innerHTML = '';
+  list.sort((a, b) => (b.pinned - a.pinned) || a.label.localeCompare(b.label));
+  for (const a of list) {
+    const l = document.createElement('label');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = a.pinned;
+    cb.onchange = () => { appsList.style.opacity = .5; fetch('/apps/pin?pkg=' + encodeURIComponent(a.pkg) + '&on=' + (cb.checked ? 1 : 0)).then(r => r.json()).then(l => { appsList.style.opacity = 1; renderApps(l); }); };
+    const img = document.createElement('img'); if (a.img) img.src = '/apps/img/' + a.img;
+    const t = document.createElement('div'); t.textContent = a.label;
+    const s = document.createElement('small'); s.textContent = a.pkg; t.appendChild(s);
+    l.append(cb, img, t); appsList.appendChild(l);
+  }
+}
+document.getElementById('appsBtn').onclick = () => {
+  const show = appsBox.style.display !== 'block';
+  appsBox.style.display = show ? 'block' : 'none';
+  if (show) { appsList.textContent = 'загрузка (иконки читаются из APK, первый раз до минуты)…'; fetch('/apps').then(r => r.json()).then(renderApps).catch(e => appsList.textContent = 'ошибка: ' + e); }
+};
 connect();
 </script></body></html>

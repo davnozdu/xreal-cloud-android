@@ -4,6 +4,20 @@
 #
 # The Android SDK, emulator and Google Play system image are NOT part of this
 # image: they are downloaded on first start into /data (Android SDK licence).
+# ---- helper dex (icons drawn by Android itself), built with the SDK at image build time ----
+FROM eclipse-temurin:21-jdk AS dex
+ARG CMDLINE_URL=https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+RUN apt-get update && apt-get install -y --no-install-recommends unzip curl && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /sdk/cmdline-tools && curl -fsSL "$CMDLINE_URL" -o /tmp/c.zip \
+ && unzip -q /tmp/c.zip -d /sdk/cmdline-tools && mv /sdk/cmdline-tools/cmdline-tools /sdk/cmdline-tools/latest \
+ && yes | /sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/sdk --licenses >/dev/null \
+ && /sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/sdk "platforms;android-34" "build-tools;35.0.0" >/dev/null
+COPY helper/ /src/
+RUN mkdir -p /out/classes && cd /src \
+ && javac -source 8 -target 8 -nowarn -bootclasspath /sdk/platforms/android-34/android.jar -d /out/classes IconDump.java \
+ && java -cp /sdk/build-tools/35.0.0/lib/d8.jar com.android.tools.r8.D8 --min-api 26 \
+      --lib /sdk/platforms/android-34/android.jar --output /out/icondump.jar /out/classes/IconDump.class
+
 FROM debian:trixie-slim
 LABEL org.opencontainers.image.source=https://github.com/davnozdu/xreal-cloud-android \
       org.opencontainers.image.description="Android (Google Play) in Docker streamed to XREAL One Pro glasses" \
@@ -37,6 +51,7 @@ RUN mkdir -p /opt/cloud && curl -fsSL -o /opt/cloud/scrcpy-server.jar \
       https://github.com/Genymobile/scrcpy/releases/download/v${SCRCPY_VERSION}/scrcpy-server-v${SCRCPY_VERSION} \
  && echo "${SCRCPY_SHA256}  /opt/cloud/scrcpy-server.jar" | sha256sum -c -
 
+COPY --from=dex /out/icondump.jar /opt/cloud/icondump.jar
 COPY scripts/ /opt/cloud/
 COPY server/ /opt/cloud/server/
 RUN chmod +x /opt/cloud/*.sh

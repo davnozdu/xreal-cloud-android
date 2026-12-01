@@ -12,6 +12,23 @@ import base64, hashlib, json, os, shlex, socket, struct, subprocess, threading, 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from session import session, adb
 from inject import injector
+import apps
+
+_refresh_at = [0.0]
+def refresh_apps_later(delay=0):
+    """Re-read the installed apps in the background (at most every 2 min)."""
+    if time.time() - _refresh_at[0] < 120:
+        return
+    _refresh_at[0] = time.time()
+    def run():
+        time.sleep(delay)
+        session.ensure_running()
+        try:
+            n = sum(1 for a in apps.refresh() if a["pinned"])
+            log("apps refreshed,", n, "pinned")
+        except Exception as e:
+            log("apps refresh failed:", e)
+    threading.Thread(target=run, daemon=True).start()
 
 PORT = int(os.environ.get("CONTROL_PORT", "27180"))
 import hmac
@@ -178,6 +195,12 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
         p = u.path
+        # /p/<password>/... : for clients that can only put the password into the URL path
+        # (the glasses' portal-sync and cloud-open scripts)
+        if p.startswith("/p/"):
+            parts = p.split("/", 3)
+            q["token"] = urllib.parse.unquote(parts[2]) if len(parts) > 2 else ""
+            p = "/" + (parts[3] if len(parts) > 3 else "")
         if not self.authorized(q):
             if p == "/":
                 return self.reply(200, LOGIN % "", "text/html; charset=utf-8")
@@ -196,6 +219,35 @@ class H(BaseHTTPRequestHandler):
                 sock = self.connection
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 return stream_ws(sock)
+            if p == "/wake":
+                threading.Thread(target=session.ensure_running, daemon=True).start()
+                return self.reply(200, session.status())
+            if p == "/portal/cards.tsv":
+                # the glasses opened their portal: get Android ready meanwhile
+                threading.Thread(target=session.ensure_running, daemon=True).start()
+                refresh_apps_later(delay=5)
+                return self.reply(200, apps.cards_tsv(), "text/tab-separated-values; charset=utf-8")
+            if p.startswith("/portal/img/cloud/"):
+                name = os.path.basename(p)
+                path = os.path.join(apps.IMG_DIR, name)
+                if not name.endswith(".png") or not os.path.isfile(path):
+                    return self.reply(404, {"error": "no picture"})
+                with open(path, "rb") as f:
+                    return self.reply(200, f.read(), "image/png")
+            if p == "/apps":
+                session.touch()
+                return self.reply(200, apps.refresh())
+            if p == "/apps/pin":
+                apps.set_pinned(q["pkg"], q.get("on", "1") == "1")
+                session.touch()
+                return self.reply(200, apps.refresh())
+            if p.startswith("/apps/img/"):
+                name = os.path.basename(p)
+                path = os.path.join(apps.IMG_DIR, name)
+                if not os.path.isfile(path):
+                    return self.reply(404, {"error": "no picture"})
+                with open(path, "rb") as f:
+                    return self.reply(200, f.read(), "image/png")
             if p == "/status":
                 return self.reply(200, {**session.status(), "focus": adb("shell", "dumpsys window | grep -m1 mCurrentFocus") if session.status()["state"] == "running" else ""})
             if p.startswith("/input/"):
