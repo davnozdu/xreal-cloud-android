@@ -91,10 +91,13 @@ log "emulator command ready (started on demand by the session manager): $EMU_ARG
 # keep the emulator window fullscreen and its toolbar parked (whenever it runs)
 (
   while true; do
+    # the display window must stay visible (a hidden window gives no frames to capture)
+    swaymsg '[title="^Android Emulator"] move container to workspace 1, floating disable' >/dev/null 2>&1
     swaymsg '[title="^Android Emulator"] fullscreen enable' >/dev/null 2>&1
     # the emulator's own side toolbar (power/volume/rotate/back/home): hidden; Android's
     # navigation bar at the bottom does the job and hides itself in fullscreen video
-    swaymsg '[title="^Emulator$" floating] move scratchpad' >/dev/null 2>&1
+    # any other floating window (toolbar, its pop-ups, Extended Controls), whatever its title
+    swaymsg '[floating title="^(?!Android Emulator)"] move scratchpad' >/dev/null 2>&1
     sleep 3
   done
 ) &
