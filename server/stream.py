@@ -135,7 +135,11 @@ def audio_to(conn, addr, path=""):
     ctype = b"audio/aac" if aac else b"audio/L16; rate=48000; channels=2"
     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: " + ctype + b"\r\nCache-Control: no-store\r\n"
                  b"Connection: close\r\n\r\n")
-    codec = (["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-f", "adts"] if aac else ["-f", "s16le"])
+    # AAC: a -94 dB noise floor keeps frames full-size in silence (pure digital silence
+    # encoded to ~500 B/s and the player's start waited for data)
+    codec = (["-filter_complex", "[0:a]aresample=48000[a];anoisesrc=c=white:a=0.00002:r=48000[n];"
+              "[a][n]amix=inputs=2:duration=first:normalize=0[out]", "-map", "[out]",
+              "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-f", "adts"] if aac else ["-f", "s16le"])
     session.viewer_start("audio")
     proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
                              "-f", "pulse", "-fragment_size", "1920", "-i", "android.monitor",
