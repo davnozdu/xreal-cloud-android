@@ -54,6 +54,9 @@ class Session:
         adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
         adb("shell", "svc", "power", "stayon", "true")
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+        # back/home/recents bar at the bottom (hidden by Android in fullscreen video)
+        adb("shell", "cmd", "overlay", "enable-exclusive", "--category",
+            "com.android.internal.systemui.navbar.threebutton")
         # media at full level inside Android; the glasses set the loudness
         adb("shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "15")
         log(f"Android up in {time.time() - t0:.0f} s")

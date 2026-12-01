@@ -92,7 +92,9 @@ log "emulator command ready (started on demand by the session manager): $EMU_ARG
 (
   while true; do
     swaymsg '[title="^Android Emulator"] fullscreen enable' >/dev/null 2>&1
-    swaymsg '[title="^Emulator$" floating] move absolute position 4000 4000' >/dev/null 2>&1
+    # the emulator's own side toolbar (power/volume/rotate/back/home): hidden; Android's
+    # navigation bar at the bottom does the job and hides itself in fullscreen video
+    swaymsg '[title="^Emulator$" floating] move scratchpad' >/dev/null 2>&1
     sleep 3
   done
 ) &
