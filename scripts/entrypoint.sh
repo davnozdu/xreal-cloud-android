@@ -72,7 +72,9 @@ adb start-server >/dev/null 2>&1 || true
 cp -f "$HOME/.android/adbkey" "$HOME/.android/adbkey.pub" "$ANDROID_EMULATOR_HOME/" 2>/dev/null || true
 
 # ---- 4. emulator (inside sway, so it gets Xwayland's DISPLAY) ----
-EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} -fixed-scale -no-boot-anim -no-metrics \
+# -feature -Vulkan: with guest Vulkan, Chrome/WebView video stayed black (frames lost on the
+# Vulkan path to the host GPU); GLES draws it. Host video decoders stay on.
+EMU_ARGS="-avd $AVD -gpu ${EMU_GPU:-host} ${EMU_FEATURES:--feature -Vulkan} -fixed-scale -no-boot-anim -no-metrics \
  -netdelay none -netspeed full -camera-back none -camera-front none -ports 5554,5555 ${EMU_EXTRA:-}"
 echo "#!/bin/bash
 # vblank_mode=0: no GLX vsync wait in the emulator window (it otherwise repaints at ~30 Hz)

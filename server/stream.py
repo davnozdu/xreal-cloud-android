@@ -91,7 +91,7 @@ def _stream_to(conn, addr):
         # stdout/stderr to the log (one stray line corrupts the first IDR for the glasses)
         logf = open("/tmp/encoder.log", "ab")
         proc = subprocess.Popen(["sh", "-c", 'exec "$@" 3>&1 1>&2', "sh", *encoder_cmd()],
-                                stdout=subprocess.PIPE, stderr=logf, bufsize=0)
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=logf, bufsize=0)
         current["proc"], current["sock"] = proc, conn
     log("viewer", addr, "encoder pid", proc.pid)
     sent, t0, last = 0, time.time(), time.time()
@@ -114,21 +114,39 @@ def _stream_to(conn, addr):
 
 AUDIO_KBPS = os.environ.get("AUDIO_KBPS", "160")
 
-def audio_to(conn, addr):
-    """Android's sound (PulseAudio null sink monitor) as AAC/ADTS, 48 kHz stereo."""
-    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: audio/aac\r\nCache-Control: no-store\r\n"
+def pulse_env():
+    """A plain PulseAudio client: with the server's PULSE_RUNTIME_PATH inherited, the
+    capture hung on the daemon's autospawn lock and never produced a sample."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PULSE_")}
+    env["PULSE_SERVER"] = "unix:/tmp/pulse/native"
+    env["PULSE_CLIENTCONFIG"] = "/tmp/pulse/client.conf"
+    try:
+        with open("/tmp/pulse/client.conf", "w") as f:
+            f.write("autospawn = no\n")
+    except OSError:
+        pass
+    return env
+
+def audio_to(conn, addr, path=""):
+    """Android's sound (PulseAudio null sink monitor). Default: raw PCM s16le 48 kHz stereo
+    (1.5 Mbit/s, no codec delay, steady even in silence: AAC sent ~500 B/s of silence, so the
+    player's probe waited until something played). AUDIO_FORMAT=aac for slow links."""
+    aac = os.environ.get("AUDIO_FORMAT", "pcm") == "aac" or path.endswith(".aac")
+    ctype = b"audio/aac" if aac else b"audio/L16; rate=48000; channels=2"
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: " + ctype + b"\r\nCache-Control: no-store\r\n"
                  b"Connection: close\r\n\r\n")
+    codec = (["-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-f", "adts"] if aac else ["-f", "s16le"])
     session.viewer_start("audio")
-    proc = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+    proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
                              "-f", "pulse", "-fragment_size", "1920", "-i", "android.monitor",
-                             "-ac", "2", "-ar", "48000", "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k",
-                             "-f", "adts", "-flush_packets", "1", "pipe:1"],
-                            stdout=subprocess.PIPE, stderr=open("/tmp/audio-encoder.log", "ab"),
-                            bufsize=0, env=dict(os.environ, PULSE_SERVER="unix:/tmp/pulse/native"))
+                             "-ac", "2", "-ar", "48000", *codec, "-flush_packets", "1", "pipe:1"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=open("/tmp/audio-encoder.log", "ab"),
+                            bufsize=0, env=pulse_env())
     log("audio listener", addr, "pid", proc.pid)
     try:
         while True:
-            buf = proc.stdout.read(4096)
+            buf = proc.stdout.read(3840)          # 20 ms of PCM
             if not buf:
                 break
             conn.sendall(buf)
@@ -179,10 +197,10 @@ def serve(conn, addr):
         except (ValueError, OSError) as e:
             log("input", parts, e); ok = False
         return reply(conn, "204 No Content" if ok else "400 Bad Request")
-    if path.rstrip("/").endswith("/audio"):
+    if path.rstrip("/").endswith(("/audio", "/audio.aac")):
         if line[0] == "HEAD":
-            return reply(conn, "200 OK", b"", "audio/aac")
-        return audio_to(conn, addr)
+            return reply(conn, "200 OK", b"", "audio/L16")
+        return audio_to(conn, addr, path)
     if True:   # any other path is the video (the launcher asks for /media/<session>)
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: video/h264\r\nCache-Control: no-store\r\n"
                      b"Connection: close\r\n\r\n")
