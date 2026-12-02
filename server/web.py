@@ -93,14 +93,25 @@ def web_encoder():
 
 def stream_ws(sock):
     session.viewer_start("browser")
+    try:
+        _stream_ws(sock)
+    finally:
+        session.viewer_end("browser")   # also when an encoder fails to start
+
+def _stream_ws(sock):
     logf = open("/tmp/web-encoder.log", "ab")
     enc = subprocess.Popen(["sh", "-c", 'exec "$@" 3>&1 1>&2', "sh", *web_encoder()],
                            stdout=subprocess.PIPE, stderr=logf, bufsize=0)
-    mux = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
-                            "-use_wallclock_as_timestamps", "1", "-f", "h264", "-i", "pipe:0",
-                            "-c", "copy", "-f", "mp4", "-movflags",
-                            "empty_moov+default_base_moof+frag_every_frame", "pipe:1"],
-                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=logf, bufsize=0)
+    try:
+        mux = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer",
+                                "-use_wallclock_as_timestamps", "1", "-f", "h264", "-i", "pipe:0",
+                                "-c", "copy", "-f", "mp4", "-movflags",
+                                "empty_moov+default_base_moof+frag_every_frame", "pipe:1"],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=logf, bufsize=0)
+    except OSError:
+        enc.kill()
+        enc.wait()
+        raise
     alive = [True]
 
     def feed():
@@ -156,7 +167,6 @@ def stream_ws(sock):
                 p.terminate()
                 try: p.wait(3)
                 except subprocess.TimeoutExpired: p.kill()
-        session.viewer_end("browser")
 
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"

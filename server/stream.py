@@ -141,14 +141,15 @@ def audio_to(conn, addr, path=""):
               "[a][n]amix=inputs=2:duration=first:normalize=0[out]", "-map", "[out]",
               "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-f", "adts"] if aac else ["-f", "s16le"])
     session.viewer_start("audio")
-    proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
-                             "-f", "pulse", "-fragment_size", "1920", "-i", "android.monitor",
-                             "-ac", "2", "-ar", "48000", *codec, "-flush_packets", "1", "pipe:1"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=open("/tmp/audio-encoder.log", "ab"),
-                            bufsize=0, env=pulse_env())
-    log("audio listener", addr, "pid", proc.pid)
+    proc = None
     try:
+        proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
+                                 "-f", "pulse", "-fragment_size", "1920", "-i", "android.monitor",
+                                 "-ac", "2", "-ar", "48000", *codec, "-flush_packets", "1", "pipe:1"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=open("/tmp/audio-encoder.log", "ab"),
+                                bufsize=0, env=pulse_env())
+        log("audio listener", addr, "pid", proc.pid)
         while True:
             buf = proc.stdout.read(3840)          # 20 ms of PCM
             if not buf:
@@ -157,7 +158,7 @@ def audio_to(conn, addr, path=""):
     except OSError:
         pass
     finally:
-        if proc.poll() is None:
+        if proc is not None and proc.poll() is None:
             proc.terminate()
             try: proc.wait(3)
             except subprocess.TimeoutExpired: proc.kill()
