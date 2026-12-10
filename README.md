@@ -1,5 +1,7 @@
 # XREAL Cloud Android
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
+
 Android 14 с Google Play в Docker-контейнере на NAS. Он стримит экран и звук прямо в очки XREAL One Pro.
 Телефон нужен только как модем (раздаёт сеть очкам). Управление идёт через AirMouse очков, позже через пульт или геймпад на телефоне.
 
@@ -137,3 +139,13 @@ text/<urlencoded>       ввод текста
 - Если первый поток сломан, декодер очков может застрять в программном режиме (в логе `Software video decoder`, около 30 fps).
   Лечится переподключением или перезагрузкой очков.
 - Через VPN несжатый звук вместе с видео 1080p даёт недоливы (хрип). Для такой сети используйте `CLOUD_AUDIO=aac`.
+
+## Поддержать проект
+
+Проект делается один, в свободное время и бесплатно. Если он сэкономил вам время —
+можно отблагодарить:
+
+- **GitHub Sponsors**: https://github.com/sponsors/davnozdu — разово или ежемесячно
+- **PayPal**: https://paypal.me/davnozdu
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
