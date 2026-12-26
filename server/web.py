@@ -10,7 +10,7 @@ The browser stream is its own encoder (WEB_HEIGHT, default 720p) next to the gla
 """
 import base64, hashlib, json, os, shlex, socket, struct, subprocess, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from session import session, adb
+from session import session, adb, SERIAL
 from inject import injector
 import apps
 
@@ -22,8 +22,8 @@ def refresh_apps_later(delay=0):
     _refresh_at[0] = time.time()
     def run():
         time.sleep(delay)
-        session.ensure_running()
         try:
+            session.ensure_running()
             n = sum(1 for a in apps.refresh() if a["pinned"])
             log("apps refreshed,", n, "pinned")
         except Exception as e:
@@ -92,7 +92,11 @@ def web_encoder():
             "-p", "g=60", "-m", "h264", "-f", "/dev/fd/3"]
 
 def stream_ws(sock):
-    session.viewer_start("browser")
+    try:
+        session.viewer_start("browser")
+    except OSError as exc:
+        log("browser wake failed:", exc)
+        return
     try:
         _stream_ws(sock)
     finally:
@@ -230,11 +234,11 @@ class H(BaseHTTPRequestHandler):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 return stream_ws(sock)
             if p == "/wake":
-                threading.Thread(target=session.ensure_running, daemon=True).start()
+                threading.Thread(target=session.wake, daemon=True).start()
                 return self.reply(200, session.status())
             if p == "/portal/cards.tsv":
                 # the glasses opened their portal: get Android ready meanwhile
-                threading.Thread(target=session.ensure_running, daemon=True).start()
+                threading.Thread(target=session.wake, daemon=True).start()
                 refresh_apps_later(delay=5)
                 return self.reply(200, apps.cards_tsv(), "text/tab-separated-values; charset=utf-8")
             if p.startswith("/portal/img/cloud/"):
@@ -270,9 +274,12 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(200, {"out": out[-200:]})
             if p == "/screenshot":
                 session.touch()
-                r = subprocess.run(["adb", "-s", "emulator-5554", "exec-out", "screencap", "-p"], capture_output=True, timeout=20)
+                r = subprocess.run(["adb", "-s", SERIAL, "exec-out", "screencap", "-p"], capture_output=True, timeout=20)
                 return self.reply(200, r.stdout, "image/png")
             return self.reply(404, {"error": "unknown"})
+        except (OSError, subprocess.SubprocessError) as e:
+            log("control request failed:", e)
+            return self.reply(503, {"error": "Android unavailable"})
         except KeyError as e:
             return self.reply(400, {"error": f"missing {e}"})
 

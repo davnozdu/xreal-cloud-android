@@ -22,7 +22,7 @@ def log(*a):
 def adb(*args, timeout=15):
     try:
         r = subprocess.run(["adb", "-s", SERIAL, *args], capture_output=True, timeout=timeout)
-        return r.stdout.decode(errors="ignore").strip()
+        return r.stdout.decode(errors="ignore").strip() if r.returncode == 0 else ""
     except subprocess.TimeoutExpired:
         return ""
 
@@ -37,23 +37,27 @@ class Session:
         # viewer used to race, and a resume could run before a queued pause
         self.op = threading.Lock()
         self.viewers = 0
-        self.last = time.time()
-        self.state = "running" if emulator_alive() else "stopped"
+        self.last = time.monotonic()
+        self.state = "unready" if emulator_alive() else "stopped"
+        self.checked_at = float("-inf")
         self.booting = False
         threading.Thread(target=self._idle_loop, daemon=True).start()
         if os.environ.get("BOOT_ON_START", "0") == "1":
-            threading.Thread(target=self.ensure_running, daemon=True).start()
+            threading.Thread(target=self.wake, daemon=True).start()
 
     # ---- state changes ----
-    def _boot(self):
-        log("starting Android")
-        t0 = time.time()
-        subprocess.run(["swaymsg", "exec", RUN_EMU], capture_output=True)
+    def _boot(self, alive):
+        t0 = time.monotonic()
+        if not alive:
+            log("starting Android")
+            subprocess.run(["swaymsg", "exec", RUN_EMU], capture_output=True, check=True, timeout=15)
         adb("wait-for-device", timeout=120)
-        while time.time() - t0 < 240:
+        while time.monotonic() - t0 < 240:
             if adb("shell", "getprop", "sys.boot_completed") == "1":
                 break
             time.sleep(1)
+        else:
+            raise TimeoutError("Android did not finish booting")
         adb("shell", "settings", "put", "system", "screen_off_timeout", "2147483647")
         adb("shell", "svc", "power", "stayon", "true")
         adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
@@ -62,48 +66,63 @@ class Session:
             "com.android.internal.systemui.navbar.threebutton")
         # media at full level inside Android; the glasses set the loudness
         adb("shell", "cmd", "media_session", "volume", "--stream", "3", "--set", "15")
-        log(f"Android up in {time.time() - t0:.0f} s")
+        log(f"Android up in {time.monotonic() - t0:.0f} s")
 
     def ensure_running(self):
         """Blocks until Android is usable."""
         with self.op:
             with self.cond:
-                self.last = time.time()
+                self.last = time.monotonic()
                 state = self.state
-            if state == "running" and emulator_alive():
+            alive = emulator_alive()
+            if state == "running" and alive:
+                self.checked_at = time.monotonic()
                 return
-            if state == "paused" and emulator_alive():
+            if state == "paused" and alive:
                 out = adb("emu", "avd", "start")
-                ok = out.strip().endswith("OK") or "OK" in out
-                log("resumed" if ok else "resume failed", out.replace("\n", " ")[:40])
-                if ok:
-                    with self.cond:
-                        self.state = "running"
-                        self.last = time.time()
-                    return
-            with self.cond:
+                if "OK" not in out.splitlines():
+                    raise OSError("Android resume failed")
+                with self.lock:
+                    self.state = "running"
+                    self.last = self.checked_at = time.monotonic()
+                return
+            with self.lock:
                 self.booting = True
+            up = False
             try:
-                self._boot()
-            finally:
+                self._boot(alive)
                 up = emulator_alive() and adb("shell", "getprop", "sys.boot_completed") == "1"
-                with self.cond:
-                    self.state = "running" if up else ("stopped" if not emulator_alive() else "running")
-                    self.booting = False
-                    self.last = time.time()
-                    self.cond.notify_all()
                 if not up:
-                    log("Android did not finish booting")
+                    raise OSError("Android stopped during startup")
+            except subprocess.SubprocessError as exc:
+                raise OSError("Android launch failed") from exc
+            finally:
+                with self.cond:
+                    self.state = "running" if up else "unready"
+                    self.booting = False
+                    self.last = self.checked_at = time.monotonic()
+                    self.cond.notify_all()
+
+    def wake(self):
+        """Background warm-up without registering a viewer."""
+        try:
+            self.ensure_running()
+        except (OSError, subprocess.SubprocessError) as exc:
+            log("wake failed:", exc)
 
     def touch(self):
-        with self.lock:
-            self.last = time.time()
+        # AirMouse can send dozens of events per second. Avoid spawning pgrep
+        # for each packet, but always synchronize with pending idle transitions.
+        with self.op, self.lock:
+            self.last = time.monotonic()
+            if self.state == "running" and self.last - self.checked_at < 1:
+                return
         self.ensure_running()
 
     def viewer_start(self, kind):
         with self.lock:
             self.viewers += 1
-            self.last = time.time()
+            self.last = time.monotonic()
         log("viewer +", kind, "now", self.viewers)
         try:
             self.ensure_running()
@@ -114,24 +133,24 @@ class Session:
     def viewer_end(self, kind):
         with self.lock:
             self.viewers = max(0, self.viewers - 1)
-            self.last = time.time()
+            self.last = time.monotonic()
         log("viewer -", kind, "now", self.viewers)
 
     def status(self):
         with self.lock:
             return {"state": "booting" if self.booting else self.state, "viewers": self.viewers,
-                    "idle_s": int(time.time() - self.last),
+                    "idle_s": int(time.monotonic() - self.last),
                     "pause_after_min": PAUSE_MIN, "stop_after_min": STOP_MIN}
 
     def _idle_decision(self):
         with self.lock:
             if self.booting or self.viewers:
                 return None
-            idle = (time.time() - self.last) / 60
+            idle = (time.monotonic() - self.last) / 60
+            if self.state in ("running", "paused", "unready") and STOP_MIN > 0 and idle > STOP_MIN:
+                return "stop"
             if self.state == "running" and PAUSE_MIN > 0 and idle > PAUSE_MIN:
                 return "pause"
-            if self.state in ("running", "paused") and STOP_MIN > 0 and idle > STOP_MIN:
-                return "stop"
         return None
 
     def _idle_loop(self):
@@ -145,7 +164,7 @@ class Session:
                 if action == "pause":
                     out = adb("emu", "avd", "stop")
                     log(f"pause after {PAUSE_MIN:g} min idle:", out[:40])
-                    if "OK" in out:
+                    if "OK" in out.splitlines():
                         with self.lock:
                             self.state = "paused"
                 elif action == "stop":
@@ -158,8 +177,9 @@ class Session:
                         time.sleep(1)
                     if emulator_alive():
                         subprocess.run(["pkill", "-f", "qemu-system"])
+                    alive = emulator_alive()
                     with self.lock:
-                        self.state = "stopped"
-                    log("Android stopped")
+                        self.state = "unready" if alive else "stopped"
+                    log("Android still stopping" if alive else "Android stopped")
 
 session = Session()

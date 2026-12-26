@@ -6,7 +6,7 @@ Names and icons come from Android itself (helper/IconDump.java run with app_proc
 each icon becomes a 16:9 card picture (PNG) in /data/portal/img.
 """
 import glob, hashlib, json, os, shutil, subprocess, tempfile, threading
-from session import adb
+from session import adb, SERIAL
 
 DATA = "/data"
 PIN_FILE = f"{DATA}/pinned.json"
@@ -90,7 +90,7 @@ def describe_many(pkgs, meta):
             log("icon", line)
     tmp = tempfile.mkdtemp()
     try:
-        subprocess.run(["adb", "-s", "emulator-5554", "pull", "/data/local/tmp/icons/.", tmp],
+        subprocess.run(["adb", "-s", SERIAL, "pull", "/data/local/tmp/icons/.", tmp],
                        capture_output=True, timeout=60)
         os.makedirs(IMG_DIR, exist_ok=True)
         for pkg, version in todo:

@@ -78,11 +78,17 @@ def stop_current():
 
 def stream_to(conn, addr):
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 512 * 1024)
-    session.viewer_start("glasses")   # boots / resumes Android first if it sleeps
+    try:
+        session.viewer_start("glasses")
+    except OSError as exc:
+        log("video wake failed:", exc)
+        conn.close()
+        return
     try:
         _stream_to(conn, addr)
     finally:
         session.viewer_end("glasses")
+        conn.close()
 
 def _stream_to(conn, addr):
     with lock:
@@ -140,7 +146,12 @@ def audio_to(conn, addr, path=""):
     codec = (["-filter_complex", "[0:a]aresample=48000[a];anoisesrc=c=white:a=0.00002:r=48000[n];"
               "[a][n]amix=inputs=2:duration=first:normalize=0[out]", "-map", "[out]",
               "-c:a", "aac", "-b:a", f"{AUDIO_KBPS}k", "-f", "adts"] if aac else ["-f", "s16le"])
-    session.viewer_start("audio")
+    try:
+        session.viewer_start("audio")
+    except OSError as exc:
+        log("audio wake failed:", exc)
+        conn.close()
+        return
     proc = None
     try:
         proc = subprocess.Popen(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning", "-fflags", "nobuffer",
@@ -175,9 +186,28 @@ def reply(conn, status, body=b"", ctype="text/plain"):
 def serve(conn, addr):
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.settimeout(0.5)
+    head = None
     try:
         head = conn.recv(4096)
+        if not head:
+            conn.close()
+            return
+        deadline = time.monotonic() + 2
+        while b"\r\n" not in head:
+            left = deadline - time.monotonic()
+            if left <= 0 or len(head) >= 4096:
+                conn.close()
+                return
+            conn.settimeout(left)
+            part = conn.recv(4096 - len(head))
+            if not part:
+                conn.close()
+                return
+            head += part
     except socket.timeout:
+        if head is not None:
+            conn.close()
+            return
         head = b""
     except OSError:
         conn.close(); return
@@ -234,7 +264,7 @@ def udp_input():
             if TOKEN and not (prefix == TOKEN or prefix.startswith(f"/{TOKEN}/")):
                 continue
             if cmd == "wake":              # glasses came online: start Android ahead of time
-                threading.Thread(target=session.ensure_running, daemon=True).start()
+                threading.Thread(target=session.wake, daemon=True).start()
                 u.sendto(("awake " + session.status()["state"]).encode(), addr)
                 continue
             try:
